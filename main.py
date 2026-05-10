@@ -21,17 +21,19 @@ from result_writer import ResultWriter, backup_file
 # Excel 文件路径常量
 EXCEL_FILE_PATH = "多次维修异常判断.xlsx"
 SHEET_NAME = "待分析工单"
+# 每处理多少个机器保存一次（30000条数据约1000-2000个机器）
+SAVE_INTERVAL = 100
 
 
-def process_and_save_batch(writer, machine_code, orders, suspicious_pairs, model_caller, dry_run=False):
-    """处理一批工单并写入结果
+def process_batch(machine_code, orders, suspicious_pairs, model_caller, writer, dry_run=False):
+    """处理一批工单
 
     Args:
-        writer: ResultWriter 实例
         machine_code: 机器唯一码
         orders: 该机器的所有工单 [(index, order), ...]
-        suspicious_pairs: 疑似错误工单对 [(idx1, idx2), ...]
+        suspicious_pairs: 疑似错误工单对
         model_caller: 模型调用器
+        writer: ResultWriter 实例
         dry_run: 是否模拟运行
     """
     # 获取所有疑似错误工单的索引
@@ -109,8 +111,8 @@ def main():
     total_machines = 0
     total_suspicious = 0
 
-    # 使用 ResultWriter 的上下文管理器，自动打开、写入、关闭
-    with ResultWriter(str(input_path), SHEET_NAME) as writer:
+    # 使用 ResultWriter，每100个机器保存一次
+    with ResultWriter(str(input_path), SHEET_NAME, save_interval=SAVE_INTERVAL) as writer:
         for machine_code, orders, suspicious_pairs in read_orders_by_machine_code(
             str(input_path), SHEET_NAME, args.limit
         ):
@@ -119,15 +121,18 @@ def main():
 
             print(f"[{total_machines}] 机器唯一码: {machine_code}, 疑似错误对: {len(suspicious_pairs)}")
 
-            process_and_save_batch(
-                writer, machine_code, orders, suspicious_pairs, model_caller, args.dry_run
+            process_batch(
+                machine_code, orders, suspicious_pairs, model_caller, writer, args.dry_run
             )
+
+            # 每处理完一个机器检查是否需要保存
+            writer.save_if_needed()
 
             # 避免请求过快
             time.sleep(0.5)
 
-        # 保存文件
-        print("\n保存文件...")
+        # 最后强制保存一次
+        print("\n保存最终结果...")
         writer.save()
 
     print(f"\n处理完成!")

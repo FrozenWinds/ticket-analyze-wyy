@@ -19,23 +19,24 @@ REASON_COLUMN = 19   # 第19列：判断原因
 class ResultWriter:
     """结果写入器"""
 
-    def __init__(self, file_path: str, sheet_name: str = "待分析工单", max_retries: int = 3):
+    def __init__(self, file_path: str, sheet_name: str = "待分析工单", save_interval: int = 100):
         """初始化结果写入器
 
         Args:
             file_path: Excel 文件路径
             sheet_name: Sheet 名称
-            max_retries: 最大重试次数
+            save_interval: 每处理多少个机器保存一次（默认100）
         """
         self.file_path = Path(file_path)
         self.sheet_name = sheet_name
-        self.max_retries = max_retries
+        self.save_interval = save_interval
         self.wb = None
         self.ws = None
+        self.processed_count = 0  # 已处理的机器数量
 
     def __enter__(self):
         """上下文管理器入口"""
-        self.wb = openpyxl.load_workbook(self.file_path)
+        self.wb = openpyxl.load_workbook(self.file_path, data_only=False)
         self.ws = self.wb[self.sheet_name]
         return self
 
@@ -48,11 +49,11 @@ class ResultWriter:
         """写入单条结果
 
         Args:
-            row_index: Excel 行索引（1-based，不包含表头）
+            row_index: Excel 行索引（0-based）
             judgment_result: 判断结果
             judgment_reason: 判断原因
         """
-        # row_index 是 0-based 的工单索引，需要 +2 转换为 Excel 行号（1是表头，2是第一行数据）
+        # row_index 是 0-based 的工单索引，需要 +2 转换为 Excel 行号
         excel_row = row_index + 2
 
         try:
@@ -61,62 +62,23 @@ class ResultWriter:
         except Exception as e:
             print(f"写入结果失败 (行 {excel_row}): {str(e)}")
 
-    def write_batch_results(
-        self,
-        results: List[Tuple[int, str, str]]
-    ):
-        """批量写入结果
+    def save_if_needed(self, force: bool = False):
+        """检查是否需要保存
 
         Args:
-            results: 结果列表，每项为 (工单索引, 判断结果, 判断原因)
+            force: 是否强制保存
         """
-        for row_index, judgment_result, judgment_reason in results:
-            self.write_result(row_index, judgment_result, judgment_reason)
+        self.processed_count += 1
+        if force or self.processed_count % self.save_interval == 0:
+            self.save()
 
     def save(self):
-        """保存文件（带重试机制）"""
-        for attempt in range(self.max_retries):
-            try:
-                self.wb.save(self.file_path)
-                return
-            except PermissionError as e:
-                if attempt < self.max_retries - 1:
-                    print(f"文件被占用，等待重试 ({attempt + 1}/{self.max_retries})...")
-                    time.sleep(1)
-                else:
-                    print(f"保存文件失败: {str(e)}")
-                    raise
-            except Exception as e:
-                print(f"保存文件失败: {str(e)}")
-                raise
-
-    def close(self):
-        """关闭工作簿"""
-        if self.wb:
-            self.wb.close()
-            self.wb = None
-
-
-def write_results_to_excel(
-    file_path: str,
-    results: Dict[int, Dict[str, str]],
-    sheet_name: str = "待分析工单"
-):
-    """将结果写入 Excel 文件（便捷函数）
-
-    Args:
-        file_path: Excel 文件路径
-        results: 结果字典，键为工单索引（0-based），值为包含判断结果和判断原因的字典
-        sheet_name: Sheet 名称
-    """
-    with ResultWriter(file_path, sheet_name) as writer:
-        for row_index, result in results.items():
-            writer.write_result(
-                row_index,
-                result.get("判断结果", ""),
-                result.get("判断原因", "")
-            )
-        writer.save()
+        """保存文件"""
+        try:
+            self.wb.save(self.file_path)
+        except Exception as e:
+            print(f"保存文件失败: {str(e)}")
+            raise
 
 
 def backup_file(file_path: str) -> str:
@@ -139,46 +101,3 @@ def backup_file(file_path: str) -> str:
     print(f"已备份文件到: {backup_path}")
 
     return str(backup_path)
-
-
-if __name__ == "__main__":
-    # 测试代码
-    import tempfile
-
-    # 创建测试文件
-    with tempfile.NamedTemporaryFile(mode='w', suffix='.xlsx', delete=False) as f:
-        temp_path = f.name
-
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "待分析工单"
-
-    # 添加表头
-    headers = [f"列{i}" for i in range(1, 20)]
-    ws.append(headers)
-
-    # 添加测试数据
-    for i in range(5):
-        ws.append([f"数据{i}_{j}" for j in range(1, 20)])
-
-    wb.save(temp_path)
-    wb.close()
-
-    print(f"Created test file: {temp_path}")
-
-    # 测试写入
-    test_results = {
-        0: {"判断结果": "有责_安装未完成", "判断原因": "测试原因1"},
-        2: {"判断结果": "无责", "判断原因": "测试原因2"},
-    }
-
-    write_results_to_excel(temp_path, test_results)
-
-    # 验证
-    wb = openpyxl.load_workbook(temp_path)
-    ws = wb.active
-    print(f"Row 2, Col 18: {ws.cell(row=2, column=18).value}")
-    print(f"Row 2, Col 19: {ws.cell(row=2, column=19).value}")
-    print(f"Row 4, Col 18: {ws.cell(row=4, column=18).value}")
-    print(f"Row 4, Col 19: {ws.cell(row=4, column=19).value}")
-    wb.close()
